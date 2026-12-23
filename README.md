@@ -27,7 +27,9 @@ Growth thresholds: 0, 150, 500, 1,500, 4,000 and 10,000 contributions.
 <img src="raven/raven.gif" width="600" alt="My raven" />
 ```
 
-It redraws itself every night.
+It redraws itself every night. Each drawing is saved as `raven/raven-<hash>.gif` and the
+workflow points that `src` at it, because GitHub's image cache keys on the path and ignores
+`?v=...`: under a fixed name, an old raven can keep showing for a long time.
 
 ## Run it locally
 

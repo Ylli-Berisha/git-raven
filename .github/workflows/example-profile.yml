@@ -15,8 +15,16 @@ jobs:
       - uses: Ylli-Berisha/git-raven@main
       - name: Commit the new raven
         run: |
+          # GitHub's image caches key on the file's path and ignore ?v=..., so the GIF
+          # is named after its content: a new drawing gets a new path and shows at once.
+          name="raven-$(sha256sum raven/raven.gif | cut -c1-12).gif"
+          mv raven/raven.gif "raven/$name"
+          find raven -maxdepth 1 -name 'raven*.gif' ! -name "$name" -delete
+          if [ -f README.md ] && [ ! -f action.yml ]; then   # not in git-raven itself
+            sed -i -E "s#raven/raven[A-Za-z0-9-]*\.gif(\?[^\"' )]*)?#raven/$name#g" README.md
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f raven/raven.gif
+          git add -A -f raven README.md
           git diff --cached --quiet || git commit -m "chore: redraw raven"
           git push
