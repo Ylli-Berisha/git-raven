@@ -46,6 +46,7 @@ pip install pillow pytest && pytest
 ```
 
 The renderer (`git_raven/render.py`) draws on a 192x72 grid, scaled 4x to 768x288,
-with ordered dithering, a thin outline and a transparent background.
+with flat tones and a rim light on the bird, dithered bark on the tree, a thin outline
+and a transparent background.
 
 MIT licensed.

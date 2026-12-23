@@ -1,7 +1,8 @@
 """Pixel-art raven renderer.
 
-Draws a top-down raven on a 192x72 logical grid (upscaled 4x to 768x288),
-with dithered shading, a thin outline and a transparent background.
+Draws a side-view raven on a 192x72 logical grid (upscaled 4x to 768x288):
+flat tones with a sheen-tinted rim light on the bird, dithered bark on the tree,
+a thin outline and a transparent background.
 """
 from __future__ import annotations
 
@@ -135,7 +136,7 @@ def _state(spec: RavenSpec, k: int) -> dict:
     u = (k - R) / F
     roam = 0.85 if spec.yesterday <= 0 else 1.0
     amp_x = max(6.0, (LOGICAL_W / 2 - 20) * roam)       # turn around inside the frame
-    amp_y = max(6.0, (LOGICAL_H / 2 - 7) * roam)
+    amp_y = max(6.0, (LOGICAL_H / 2 - 13) * roam)       # room for the spread wings
 
     def path(uu):
         ease = uu - math.sin(2 * math.pi * uu) / (2 * math.pi)     # slow at both ends
@@ -290,8 +291,16 @@ def _norm(v):
     return (v[0] / m, v[1] / m)
 
 
+UNDER = (70, 76, 102)       # silvery underside of the flight feathers
+FINGERS = (0.44, 0.50, 0.49, 0.43, 0.35)   # primary lengths, leading to trailing
+
+
 def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
-    """The raven in side view, facing right, on a transparent layer."""
+    """The raven in side view, facing right, on a transparent layer.
+
+    Flat tones with a rim light instead of dithering; a wedge tail, slotted
+    "finger" primaries, a heavy hooked beak and shaggy throat hackles.
+    """
     s = _side_scale(spec.stage)
     _, wing_l, tail_l, sheen_k = _stage_params(spec.stage)
     bird = Image.new("RGBA", (LOGICAL_W, LOGICAL_H), (0, 0, 0, 0))
@@ -306,66 +315,109 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
     def W(a, b):                                     # body-local -> canvas
         return (C[0] + (d[0] * a + m[0] * b) * s, C[1] + (d[1] * a + m[1] * b) * s)
 
-    def circle(cx_, cy_, r, steps=24):
-        return [(cx_ + r * math.cos(2 * math.pi * i / steps),
-                 cy_ + r * math.sin(2 * math.pi * i / steps)) for i in range(steps)]
+    # ---- body: a teardrop, deep at the chest and tapering into the tail ----
+    body = []
+    for i in range(32):
+        ang = 2 * math.pi * i / 32
+        ex, ey = math.cos(ang), math.sin(ang)
+        a = 0.2 + (7.4 if ex > 0 else 8.8) * ex
+        h = 4.2 if ey < 0 else 4.9
+        if ex < 0:
+            h *= 1 - 0.6 * ex * ex
+        body.append(W(a, h * ey + (0.5 * ex * ex if ex < 0 else 0.0)))
 
-    body = [W(7.8 * math.cos(2 * math.pi * i / 28), 4.6 * math.sin(2 * math.pi * i / 28))
-            for i in range(28)]
-    hx = C[0] + d[0] * 8.2 * s + 1.8 * s * yaw
-    hy = C[1] + d[1] * 8.2 * s - 1.4 * s - 0.5 * s * abs(yaw)
-    head = circle(hx, hy, 3.1 * s)
-    tilt = yaw * 0.35 + 0.15 - 0.4 * th * (1 - fold) * 0
+    # ---- head: held level whatever the body does; flat crown ----
+    hx = C[0] + d[0] * 8.0 * s + 1.8 * s * yaw
+    hy = C[1] + d[1] * 8.0 * s - 1.6 * s - 0.5 * s * abs(yaw)
+    tilt = yaw * 0.35 + 0.12
     ct, stl = math.cos(tilt), math.sin(tilt)
-    beak = [(hx + (px * ct - py * stl) * s, hy + (px * stl + py * ct) * s)
-            for px, py in [(2.4, -1.7), (6.4, -0.6), (7.9, 1.2), (6.0, 1.0), (2.6, 1.9)]]
 
-    # tail: hangs behind the branch when perched, streams out behind in flight
+    def H(px, py):                                   # head-local -> canvas
+        return (hx + (px * ct - py * stl) * s, hy + (px * stl + py * ct) * s)
+
+    def H_inv(x, y):                                 # canvas -> head-local
+        rx, ry = (x - hx) / s, (y - hy) / s
+        return (rx * ct + ry * stl, -rx * stl + ry * ct)
+
+    head = [H(3.4 * math.cos(2 * math.pi * i / 28),
+              max(-2.55, 2.95 * math.sin(2 * math.pi * i / 28))) for i in range(28)]
+    bk = 0.78 + 0.044 * spec.stage                   # young ravens have shorter beaks
+    beak = [H(1.8 + (px - 1.8) * bk, py) for px, py in
+            [(1.8, -2.15), (4.0, -2.05), (6.1, -1.45), (7.8, -0.3), (8.8, 1.05), (8.2, 1.35),
+             (7.5, 0.75), (6.0, 0.85), (4.2, 1.3), (2.2, 2.0)]]
+    neck = [W(3.5, -3.6), H(-1.0, -2.4), H(1.2, 1.0), H(-1.5, 2.6), W(5.5, 3.4), W(2.5, 2.0)]
+    hackles = [H(px, py) for px, py in
+               [(-2.0, 1.8), (2.8, 1.6), (2.3, 3.0), (1.6, 2.5), (1.0, 3.9), (0.3, 2.8),
+                (-0.4, 4.3), (-0.9, 3.0), (-1.7, 3.8), (-2.4, 2.3)]]
+
+    # ---- tail: a wedge, the middle feathers longest ----
     ph = th + 0.28 * fold + 0.5 * wag
     td = (-math.cos(ph), math.sin(ph))
     tp = (math.sin(ph), math.cos(ph))
-    B0 = W(-6.0, 0.4)
+    B0 = W(-6.6, 0.5)
     Lt = tail_l * 0.95 * s
     E = (B0[0] + td[0] * Lt, B0[1] + td[1] * Lt)
-    tail = [(B0[0] - tp[0] * 1.9 * s, B0[1] - tp[1] * 1.9 * s)]
-    for f in (-1.0, -0.5, 0.0, 0.5, 1.0):
-        w = 2.7 * s * f
-        back = 1.0 * s * abs(f) ** 1.6
-        tail.append((E[0] + tp[0] * w - td[0] * back, E[1] + tp[1] * w - td[1] * back))
-    tail.append((B0[0] + tp[0] * 1.9 * s, B0[1] + tp[1] * 1.9 * s))
+    tail = [(B0[0] - tp[0] * 1.7 * s, B0[1] - tp[1] * 1.7 * s)]
+    for f in (-1.0, -0.66, -0.33, 0.0, 0.33, 0.66, 1.0):
+        w_ = (2.9 - 0.3 * fold) * s * f
+        back = 2.6 * s * abs(f) ** 1.15
+        tail.append((E[0] + tp[0] * w_ - td[0] * back, E[1] + tp[1] * w_ - td[1] * back))
+    tail.append((B0[0] + tp[0] * 1.7 * s, B0[1] + tp[1] * 1.7 * s))
 
-    # wings: a leaf shape on an axis that swings from "up" through "down" to "folded back"
+    # ---- wings: an arm with scalloped secondaries plus five slotted primaries ----
     L = wing_l * s * 1.15
-    w_fold = _norm((-d[0], -d[1]))
-    n_fold = (-w_fold[1], w_fold[0])
+    back_v, up_v = (-d[0], -d[1]), (-m[0], -m[1])
 
     def wing(S, a_eff):
-        up = a_eff >= 0
-        w_flap = (-0.30, -0.95) if up else (-0.18, 0.98)
-        sg = 1 if up else -1
-        n_flap = (-w_flap[1] * sg, w_flap[0] * sg)
-        w = _norm((_lerp(w_flap[0], w_fold[0], fold), _lerp(w_flap[1], w_fold[1], fold)))
-        n = _norm((_lerp(n_flap[0], n_fold[0], fold), _lerp(n_flap[1], n_fold[1], fold)))
-        ell = _lerp(max(5.0 * s, L * abs(math.sin(a_eff))), 13.0 * s, fold)
-        lead, trail = [], []
-        for i in range(10):
-            t = i / 9
-            off = 1.6 * s * (1 - t) ** 1.2
-            lead.append((S[0] + w[0] * t * ell + n[0] * off, S[1] + w[1] * t * ell + n[1] * off))
-        for i in range(13):
-            t = 1 - i / 12
-            width = _lerp(6.8 * (1 - 0.62 * t), 3.0 * (1 - 0.3 * t), fold) * s
-            if 0.25 < t < 0.95 and i % 2 == 1:
-                width *= 0.78                                      # scalloped primaries
-            trail.append((S[0] + w[0] * t * ell - n[0] * width, S[1] + w[1] * t * ell - n[1] * width))
-        return lead + trail, (S, w, n, ell)
+        a_eff = max(-1.15, min(1.15, a_eff))
+        if a_eff >= 0:
+            phi = math.radians(25 + 62 * a_eff)          # up and back
+        else:
+            phi = math.radians(-25 + 46 * a_eff)         # down and back
+        phi = _lerp(phi, math.radians(-6), fold)
+        w = _norm((math.cos(phi) * back_v[0] + math.sin(phi) * up_v[0],
+                   math.cos(phi) * back_v[1] + math.sin(phi) * up_v[1]))
+        T = _norm((_lerp(back_v[0], m[0], fold), _lerp(back_v[1], m[1], fold)))
+        dot = T[0] * w[0] + T[1] * w[1]
+        n = (T[0] - dot * w[0], T[1] - dot * w[1])
+        n = _norm(n) if math.hypot(*n) > 1e-3 else m
+        ell = _lerp(L * (0.62 + 0.38 * min(1.0, abs(a_eff))), 13.5 * s, fold)
+        chord = _lerp(6.2, 3.2, fold)
+
+        def P(t, c):
+            return (S[0] + w[0] * t * ell + n[0] * c * s, S[1] + w[1] * t * ell + n[1] * c * s)
+
+        arm = [P(0.0, -1.0)]
+        for i in range(1, 9):
+            t = 0.7 * i / 8
+            arm.append(P(t, -0.55 * math.sin(math.pi * t / 0.7) * (1 - fold)))
+        for i in range(14, -1, -1):
+            t = 0.68 * i / 14
+            c = chord * (1 - 0.35 * (t / 0.7) ** 2)
+            if 0.08 < t < 0.64 and i % 2 == 1:
+                c *= 0.86                                         # scalloped secondaries
+            arm.append(P(t, c))
+
+        fingers = []
+        spread = _lerp(1.0, 0.22, fold)
+        for j, frac in enumerate(FINGERS):
+            fan = j * 0.14 * (1 - fold)
+            fd = _norm((w[0] * math.cos(fan) + n[0] * math.sin(fan),
+                        w[1] * math.cos(fan) + n[1] * math.sin(fan)))
+            fn = (-fd[1], fd[0]) if (n[0] * -fd[1] + n[1] * fd[0]) > 0 else (fd[1], -fd[0])
+            B = P(0.5, (0.3 + 0.95 * j) * spread)
+            ln = frac * ell
+            pts = []
+            for t, hw in ((0.0, -0.65), (0.8, -0.38), (1.0, 0.0), (0.8, 0.38), (0.0, 0.65)):
+                pts.append((B[0] + fd[0] * ln * t + fn[0] * hw * s, B[1] + fd[1] * ln * t + fn[1] * hw * s))
+            fingers.append((pts, fn))
+        return arm, fingers, (S, w, n, ell, chord)
 
     S_near = W(3.0, -2.4)
-    wing_near, geo_near = wing(S_near, alpha)
-    wing_far = geo_far = None
+    arm_near, fing_near, geo_near = wing(S_near, alpha)
+    far = None
     if fold < 0.7:
-        S_far = W(1.2, -2.8)
-        wing_far, geo_far = wing(S_far, alpha * 0.75 - 0.22)
+        far = wing(W(1.2, -2.9), alpha * 0.75 - 0.22)
 
     def mk(pts):
         mm = Image.new("L", (LOGICAL_W, LOGICAL_H), 0)
@@ -379,64 +431,125 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
         legs = Image.new("L", (LOGICAL_W, LOGICAL_H), 0)
         ld = ImageDraw.Draw(legs)
         for lx in (C[0] + 0.3 * s, C[0] + 2.8 * s):
-            ld.rectangle([lx, C[1] + 3.2 * s, lx + legw - 1, max(C[1] + 3.5 * s, fy + 0.6)], fill=255)
+            bottom = max(C[1] + 3.5 * s, fy + 0.6)
+            ld.rectangle([lx, C[1] + 3.2 * s, lx + legw - 1, bottom], fill=255)
+            ld.rectangle([lx, bottom - legw + 1, lx + legw + 1.6 * s, bottom], fill=255)  # toes
         parts.append(("legs", legs.load()))
-    if wing_far:
-        parts.append(("wingfar", mk(wing_far)))
-    parts += [("tail", mk(tail)), ("body", mk(body)), ("wing", mk(wing_near)),
-              ("head", mk(head)), ("beak", mk(beak))]
+    if far:
+        for j in range(4, -1, -1):
+            parts.append(("farfinger", mk(far[1][j][0])))
+        parts.append(("wingfar", mk(far[0])))
+    parts += [("tail", mk(tail)), ("body", mk(body)), ("neck", mk(neck))]
+    for j in range(4, -1, -1):
+        parts.append((f"f{j}", mk(fing_near[j][0])))
+    parts += [("wing", mk(arm_near)), ("hackles", mk(hackles)), ("head", mk(head)),
+              ("beak", mk(beak))]
     owner = {}
     for name, px in parts:
         for y in range(LOGICAL_H):
             for x in range(LOGICAL_W):
                 if px[x, y]:
                     owner[(x, y)] = name
+    # close one-pixel gaps between parts so the outline never runs through the bird
+    for _ in range(2):
+        holes = []
+        xs = [p_[0] for p_ in owner]; ys = [p_[1] for p_ in owner]
+        for y in range(min(ys), max(ys) + 1):
+            for x in range(min(xs), max(xs) + 1):
+                if (x, y) in owner:
+                    continue
+                nb = [owner.get((x + dx, y + dy)) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+                if sum(1 for v in nb if v) >= 3 or (nb[0] and nb[1]) or (nb[2] and nb[3]):
+                    holes.append(((x, y), next(v for v in nb if v)))
+        for p_, v in holes:
+            owner[p_] = v
 
-    sheen_hi = _mix(spec.sheen_a, (255, 255, 255), 0.25)
+    sheen_hi = _mix(spec.sheen_a, (255, 255, 255), 0.3)
     streak_bands = min(4, spec.streak // 7)
-    eye = (hx + 1.5 * s, hy - 0.6 * s)
+    under = alpha < -0.15 and fold < 0.5                # we see the underside on the downstroke
+    S_, w_, n_, ell_, chord_ = geo_near
+    eye = (1.35, -0.75)
+
+    def sheen_at(x, y):
+        a = ((x + 0.5 - C[0]) * d[0] + (y + 0.5 - C[1]) * d[1]) / s
+        return _mix(spec.sheen_a, spec.sheen_b, 0.5 + 0.5 * math.sin(a * 0.35))
+
+    def tint(base, x, y, k_):
+        return _mix(base, sheen_at(x, y), k_ * (0.35 + 0.5 * sheen_k))
 
     for (x, y), name in owner.items():
-        dx, dy = x + 0.5 - C[0], y + 0.5 - C[1]
-        a = (dx * d[0] + dy * d[1]) / s
         top = max(0.0, min(1.0, (C[1] + 4.6 * s - y) / (9.2 * s)))
-        sheen = _mix(spec.sheen_a, spec.sheen_b, 0.5 + 0.5 * math.sin(a * 0.4))
         if name == "legs":
             col = BEAK
         elif name == "beak":
-            col = BEAK_HI if y < hy + 0.2 * s else BEAK
-        elif name in ("body", "head"):
-            ramp = [DEEP, BASE, MID, _scale(sheen, 0.55 + 0.3 * sheen_k)]
-            col = _pick(ramp, top * (0.5 + 0.5 * sheen_k) * (0.9 if name == "head" else 1.0), x, y)
-            if name == "head" and not blink and abs(x + 0.5 - eye[0]) < 0.6 and abs(y + 0.5 - eye[1]) < 0.6:
-                col = EYE
-        elif name == "tail":
-            t_along = min(1.0, max(0.0, math.hypot(x - B0[0], y - B0[1]) / max(Lt, 1)))
-            sh = _mix(spec.sheen_a, spec.sheen_b, t_along)
-            ramp = [DEEP, BASE, MID, _scale(sh, 0.5 + 0.35 * sheen_k)]
-            col = _pick(ramp, 0.25 + t_along * 0.5 * sheen_k, x, y)
-        else:                                                           # wings
-            S_, w_, n_, ell_ = geo_near if name == "wing" else geo_far
-            rx, ry = x + 0.5 - S_[0], y + 0.5 - S_[1]
-            along = (rx * w_[0] + ry * w_[1]) / max(ell_, 1.0)
-            chord = (rx * n_[0] + ry * n_[1]) / s
-            f = int((chord + 8) * 0.9) % 2
-            if name == "wingfar":
-                col = _pick([DEEP, DEEP, BASE], 0.4 + 0.3 * (1 - along), x, y)
+            lx, ly = H_inv(x + 0.5, y + 0.5)
+            gape = 0.38 + 0.05 * lx
+            if lx < 1.8 + 1.2 * bk and ly < -0.3:
+                col = BASE                                         # nasal bristles
+            elif abs(ly - gape) < 0.5 / s + 0.12 and lx < 1.8 + 5.8 * bk:
+                col = DEEP                                         # the gape line
+            elif owner.get((x, y - 1)) != "beak":
+                col = BEAK_HI                                      # culmen highlight
             else:
-                ramp = [DEEP, BASE if f else DEEP, MID, _scale(sheen, 0.5 + 0.4 * sheen_k)]
-                lit = max(0.0, min(1.0, 0.34 + 0.5 * (1 - along) * (0.5 + 0.5 * sheen_k)
-                                   + (0.12 if chord > 0 else 0) + 0.12 * alpha * (1 - fold)))
-                col = _pick(ramp, lit, x, y)
-                for b_ in range(streak_bands):
-                    if abs(along * ell_ / s - (3.0 + 3.0 * b_)) < 0.5 and chord > -2.5:
-                        col = sheen_hi
-        if name == "wing" and fold < 0.85:
-            edge = any(owner.get((x + dx, y + dy)) != "wing"
-                       for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
-            if edge:
-                col = _mix(col, OUTLINE, 0.6 * (1 - fold))
+                col = BEAK if ly < gape else _scale(BEAK, 0.8)
+        elif name == "head":
+            lx, ly = H_inv(x + 0.5, y + 0.5)
+            col = tint(MID, x, y, 0.5) if ly < -1.3 else BASE if ly < 1.2 else DEEP
+            ex, ey = lx - eye[0], ly - eye[1]
+            if blink:
+                if abs(ey) < 0.45 and abs(ex) < 0.9:
+                    col = DEEP
+            elif abs(ex) < 0.75 and abs(ey) < 0.75:
+                col = DEEP
+            gx, gy = H(eye[0] + 0.3, eye[1] - 0.3)
+            if not blink and x == int(gx) and y == int(gy):
+                col = EYE
+        elif name == "hackles":
+            col = BASE if (x + y) % 3 else DEEP
+        elif name in ("body", "neck"):
+            col = tint(MID, x, y, 0.45) if top > 0.72 else BASE if top > 0.3 else DEEP
+        elif name == "tail":
+            rx, ry = x + 0.5 - B0[0], y + 0.5 - B0[1]
+            along = (rx * td[0] + ry * td[1]) / max(Lt, 1)
+            across = (rx * tp[0] + ry * tp[1]) / s
+            col = BASE if along < 0.55 else tint(BASE, x, y, 0.35)
+            if any(abs(across - v) < 0.3 for v in (-1.0, 1.0)) and along > 0.4:
+                col = DEEP                                         # feather separations
+        elif name in ("wingfar", "farfinger"):
+            col = DEEP if name == "farfinger" or not under else BASE
+        elif name.startswith("f"):                                 # near primaries
+            j = int(name[1])
+            fn = fing_near[j][1]
+            nx_, ny_ = round(x + fn[0] * 0.9), round(y + fn[1] * 0.9)
+            col = UNDER if under else BASE
+            if owner.get((nx_, ny_)) != name:
+                col = DEEP                                         # slot between fingers
+            elif not under and j == 0:
+                col = tint(BASE, x, y, 0.6)
+        else:                                                      # near arm
+            rx, ry = x + 0.5 - S_[0], y + 0.5 - S_[1]
+            t = (rx * w_[0] + ry * w_[1]) / max(ell_, 1.0)
+            c = (rx * n_[0] + ry * n_[1]) / s
+            cov = 1.6 + 0.6 * (1 - fold)
+            if c < cov:                                            # coverts
+                col = tint(MID, x, y, 0.55)
+                row = math.floor(c / 0.9)
+                if (c / 0.9) % 1 > 0.62 and (t * ell_ / s / 1.5 + 0.5 * row) % 1 < 0.5:
+                    col = tint(MID, x, y, 1.0)                     # scale-like sheen
+            else:                                                  # secondaries
+                col = BASE
+                if (t * ell_ / (2.2 * s)) % 1 < 0.14 and c > cov + 0.8:
+                    col = DEEP
+            for b_ in range(streak_bands):
+                if abs(t * ell_ / s - (2.5 + 2.2 * b_)) < 0.45 / s + 0.2 and c < cov:
+                    col = _mix(tint(MID, x, y, 1.0), sheen_hi, 0.6)
         out[x, y] = col + (255,)
+
+    # rim light: a sheen-tinted top edge on everything but the far wing and legs
+    lit = {"body", "neck", "head", "wing", "tail", "hackles", "f0", "f1", "f2", "f3", "f4"}
+    for (x, y), name in owner.items():
+        if name in lit and owner.get((x, y - 1)) in (None, "wingfar", "farfinger", "legs"):
+            out[x, y] = _mix(MID, sheen_hi, 0.35 + 0.45 * sheen_k) + (255,)
     return bird
 
 
