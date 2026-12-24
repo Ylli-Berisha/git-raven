@@ -43,6 +43,23 @@ To get today's weather, give the action a place (looked up on
 Leave `weather` out for no weather (the season and the moon still change). If the place
 can't be found or the forecast is down, the raven is drawn without weather.
 
+### Counting private repos
+
+Contributions to private repos already count if your profile shows private contributions
+(Settings → Public profile → "Include private contributions on my profile"). But the
+default Actions token can't see your private repos themselves, so their merged PRs,
+releases and languages are left out. To include them, make a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) with
+read-only access to all your repositories (Metadata and Pull requests: read), save it in
+your profile repo as the secret `RAVEN_TOKEN`, and pass it:
+
+```yaml
+        with:
+          token: ${{ secrets.RAVEN_TOKEN || github.token }}
+```
+
+Only counts and colours end up in the GIF, never repo names.
+
 It redraws itself every night. Each drawing is saved as `raven/raven-<hash>.gif` and the
 workflow points that `src` at it, because GitHub's image cache keys on the path and ignores
 `?v=...`: under a fixed name, an old raven can keep showing for a long time.

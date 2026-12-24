@@ -15,6 +15,7 @@ jobs:
       - uses: Ylli-Berisha/git-raven@main
         # with:
         #   weather: auto   # today's forecast for your profile's location (or a city, or "lat,lon")
+        #   token: ${{ secrets.RAVEN_TOKEN || github.token }}   # count private repos too (see README)
       - name: Commit the new raven
         run: |
           # GitHub's image caches key on the file's path and ignore ?v=..., so the GIF
