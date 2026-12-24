@@ -68,9 +68,12 @@ def fetch(login: str, today: dt.date | None = None) -> dict:
     )
     with urllib.request.urlopen(req, timeout=30) as r:
         payload = json.load(r)
-    if "errors" in payload or not payload.get("data", {}).get("user"):
+    user = (payload.get("data") or {}).get("user")
+    if not user:
         raise SystemExit(f"GitHub API error: {payload.get('errors') or 'user not found'}")
-    return summarize(payload["data"]["user"], today)
+    for e in payload.get("errors") or []:          # e.g. a token that can't read releases
+        print(f"warning: skipped {'.'.join(map(str, e.get('path', [])))}: {e.get('message')}")
+    return summarize(user, today)
 
 
 def summarize(user: dict, today: dt.date | None = None) -> dict:

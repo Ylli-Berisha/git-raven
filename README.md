@@ -50,7 +50,8 @@ Contributions to private repos already count if your profile shows private contr
 default Actions token can't see your private repos themselves, so their merged PRs,
 releases and languages are left out. To include them, make a
 [fine-grained token](https://github.com/settings/personal-access-tokens/new) with
-read-only access to all your repositories (Metadata and Pull requests: read), save it in
+read-only access to all your repositories (Metadata and Pull requests: read; add
+Contents: read to count releases too), save it in
 your profile repo as the secret `RAVEN_TOKEN`, and pass it:
 
 ```yaml
