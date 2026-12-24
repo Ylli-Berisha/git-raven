@@ -6,7 +6,9 @@ a thin outline and a transparent background.
 """
 from __future__ import annotations
 
+import datetime as dt
 import math
+import random
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw
@@ -39,6 +41,13 @@ class RavenSpec:
     streak: int = 0                      # current streak in days
     yesterday: int = 5                   # contributions yesterday
     sparkles: int = 0                    # shiny things collected (stars)
+    prs: int = 0                         # merged PRs this past year: coins in the nest
+    releases: int = 0                    # releases this past year: gems in the nest
+    date: object = None                  # datetime.date: season and moon (None: summer, no moon)
+    weather: str = ""                    # clear|clouds|overcast|fog|rain|snow|storm ("" = none)
+    intensity: float = 0.0               # 0..1, how hard it rains or snows
+    wind: float = 0.0                    # max wind today, km/h
+    south: bool = False                  # southern hemisphere: seasons flip
     frames: int = FRAMES
     extras: dict = field(default_factory=dict)
 
@@ -68,6 +77,34 @@ def _vivid(c):
         h, sat = 0.62, 0.35
     r, g, b = colorsys.hsv_to_rgb(h, max(sat, 0.75), 1.0)
     return (int(r * 255), int(g * 255), int(b * 255))
+
+
+def _season(spec: RavenSpec) -> str:
+    if spec.date is None:
+        return "summer"
+    i = (spec.date.month % 12) // 3                     # 0 winter, 1 spring, 2 summer, 3 autumn
+    if spec.south:
+        i = (i + 2) % 4
+    return ("winter", "spring", "summer", "autumn")[i]
+
+
+def _moon_phase(date) -> float:
+    """0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter (good to a few hours)."""
+    days = (date - dt.date(2000, 1, 6)).days + 0.5 - 0.76    # a new moon: 2000-01-06 18:14 UTC
+    return (days / 29.530588853) % 1.0
+
+
+def _windy(spec: RavenSpec) -> float:
+    return max(0.0, min(1.0, (spec.wind - 15.0) / 35.0))
+
+
+def _snowy(spec: RavenSpec) -> bool:
+    return _season(spec) == "winter" or spec.weather == "snow"
+
+
+def _mood(spec: RavenSpec) -> str:
+    """Asleep after a day off, cawing after a big day."""
+    return "sleep" if spec.yesterday <= 0 else "caw" if spec.yesterday >= 8 else ""
 
 
 def _pick(levels, t, x, y):
@@ -142,6 +179,22 @@ def _state(spec: RavenSpec, k: int, lam=None) -> dict:
         st["wag"] = 0.22 * math.sin(2 * math.pi * 2 * t)
         st["pitch"] = rest_pitch + 0.25 * crouch
         st["y"] = base_y - 0.12 * s * math.sin(2 * math.pi * 3 * t) + 1.3 * s * crouch
+        mood = _mood(spec)
+        if mood == "sleep":                                # dozes off, wakes, shakes, goes
+            sl = _smooth(t / 0.1) * (1 - _smooth((t - 0.68) / 0.12))
+            st["sleep"] = sl
+            st["blink"] = st["blink"] or sl > 0.3
+            st["yaw"] *= 1 - sl
+            if 0.8 < t < 0.9:
+                st["yaw"] = 0.8 * math.sin(2 * math.pi * (t - 0.8) / 0.05)
+            st["y"] += 0.3 * s * sl * math.sin(2 * math.pi * 2 * t)    # slow, deep breaths
+        elif mood == "caw":
+            c = 0.0
+            for c0 in (0.18, 0.52):
+                if c0 < t < c0 + 0.16:
+                    c = max(c, math.sin(math.pi * (t - c0) / 0.16) ** 0.6)
+            st["caw"] = c
+            st["yaw"] *= 1 - c
         return st
 
     u = (k - R) / F
@@ -180,6 +233,13 @@ def _state(spec: RavenSpec, k: int, lam=None) -> dict:
     st["y"] = y + hop + 0.9 * s * st["alpha"] * (1 - st["fold"])    # body lifts on the downstroke
     st["wag"] = 0.12 * math.sin(2 * math.pi * 3 * u)
     st["legs"] = st["fold"] > 0.9
+    if spec.streak >= 7:                                          # on a streak: a loop in the air
+        r = (u - 0.437) / 0.085
+        if abs(r) < 1:
+            e = math.sin(math.pi * (r + 1) / 2)
+            st["roll"] = 2 * math.pi * _smooth((r + 1) / 2)
+            st["loop"] = e
+            st["fold"] = max(st["fold"], 0.8 * e)
     return st
 
 
@@ -190,7 +250,7 @@ def _fit(spec: RavenSpec):
     """Largest path scale (x, y) at which every flight frame keeps the whole bird,
     plus a pixel for its outline, inside the canvas. Positions are linear in the
     scale, so each frame gives a bound; a few rounds settle pitch and facing."""
-    key = (spec.stage, spec.yesterday, spec.frames)
+    key = (spec.stage, spec.yesterday, spec.frames, spec.streak >= 7)
     if key in _FIT:
         return _FIT[key]
     R = _rest_frames(spec)
@@ -249,8 +309,19 @@ def _branch_top(x: float) -> float:
     return c - t
 
 
-def _draw_branch(out, k: int = 0, n: int = FRAMES) -> None:
-    """A tree trunk on the left with a gnarled branch growing out of it."""
+SEASON_LEAVES = {
+    "summer": (LEAF, LEAF_DK, LEAF_HI),
+    "spring": ((118, 168, 104), LEAF, (246, 176, 206)),          # pink blossom
+    "autumn": ((214, 118, 46), (158, 68, 38), (242, 178, 72)),
+}
+SNOW = (236, 240, 252)
+SNOW_SH = (184, 196, 224)
+
+
+def _draw_branch(out, k: int = 0, n: int = FRAMES, spec: RavenSpec | None = None) -> None:
+    """A tree trunk on the left with a gnarled branch growing out of it, dressed for the season."""
+    spec = spec or RavenSpec()
+    season, snowy = _season(spec), _snowy(spec)
     cx, cy = LOGICAL_W / 2, LOGICAL_H / 2
     tx0, tx1 = cx - 66, cx - 47
 
@@ -297,7 +368,7 @@ def _draw_branch(out, k: int = 0, n: int = FRAMES) -> None:
                 col = BARK_BLK                                   # ring cracks across the branch
             put(x, y, col)
     # moss on the top of the branch near the trunk and on the trunk's shaded side
-    for x in range(x_start + 4, x_start + 30):
+    for x in range(x_start + 4, x_start + 30 if not snowy else x_start + 4):
         top = _branch_top(x)
         if (x * 17) % 5 < 3:
             put(x, top + 0.5, MOSS if (x % 2) else MOSS_DK)
@@ -330,13 +401,356 @@ def _draw_branch(out, k: int = 0, n: int = FRAMES) -> None:
     # ---- leaf clusters that sway a little ----
     clusters = [(cx + 37, by - 15, 0.0), (cx + 27, by - 16, 1.3), (cx + 48, by - 8, 2.1),
                 (cx - 22, by + 13, 3.0), (cx + 49, by + 7, 4.2)]
-    for lx, ly, ph in clusters:
-        sway = round(0.8 * math.sin(2 * math.pi * 2 * k / n + ph))
-        for ox, oy, c in ((0, 0, LEAF), (-2, -1, LEAF_DK), (2, -1, LEAF_HI), (-1, 2, LEAF_DK),
-                          (2, 2, LEAF), (-3, 1, LEAF)):
-            for dx in (0, 1):
-                for dy in (0, 1):
-                    put(lx + ox + dx + (sway if oy < 1 else 0), ly + oy + dy, c)
+    amp = 0.8 + 1.7 * _windy(spec)
+    if season != "winter":
+        lf, lf_dk, lf_hi = SEASON_LEAVES[season]
+        for lx, ly, ph in clusters:
+            sway = round(amp * math.sin(2 * math.pi * 2 * k / n + ph))
+            for ox, oy, c in ((0, 0, lf), (-2, -1, lf_dk), (2, -1, lf_hi), (-1, 2, lf_dk),
+                              (2, 2, lf), (-3, 1, lf)):
+                for dx in (0, 1):
+                    for dy in (0, 1):
+                        put(lx + ox + dx + (sway if oy < 1 else 0), ly + oy + dy, c)
+            if season == "spring":
+                put(lx + 1 + sway, ly - 2, (255, 236, 244))
+                put(lx - 2, ly + 1, (255, 236, 244))
+
+    # ---- snow lying along the top of the branch, the twigs and the trunk's ledges ----
+    if snowy:
+        tops = {}
+        for x in range(int(tx1) + 3, LOGICAL_W):
+            for y in range(16, LOGICAL_H):                 # below the sky (moon and clouds)
+                if out[x, y][3]:
+                    tops[x] = y
+                    break
+        for x, y in tops.items():
+            deep = 1 + ((x * 7) % 5 == 0) + (x < x_start + 25 and (x * 3) % 4 != 0)
+            for j in range(deep + 1):
+                put(x, y - j, SNOW if j else SNOW_SH)
+        for lx, ly, _ in clusters:                     # caps where the leaves would be
+            for dx in (-1, 0, 1):
+                put(lx + dx, ly - 1, SNOW)
+            put(lx, ly - 2, SNOW)
+        for y in range(4, LOGICAL_H - 2, 9):           # snow caught in the bark
+            x = int(tx0 + 3 + (y * 5) % 9)
+            put(x, y, SNOW)
+            put(x + 1, y, SNOW_SH)
+
+
+GOLD = (234, 184, 64)
+GOLD_HI = (255, 232, 140)
+NEST_X = LOGICAL_W / 2 - 39          # the nest sits in the crook of the branch and trunk
+
+
+def _nest_slots():
+    """Places for trinkets in the heap: bottom row first, from the middle outwards."""
+    slots = []
+    for r, (lo, hi) in enumerate(((-8, 7), (-7, 5), (-5, 4), (-3, 2), (-1, 0))):
+        row = list(range(lo, hi + 1, 2))
+        row.sort(key=lambda x: abs(x + 0.5))
+        slots += [(x, r) for x in row]
+    return slots
+
+
+def _nest_items(spec: RavenSpec):
+    """'coin' for each merged PR and 'gem' for each release this past year, up to 24."""
+    n_ = min(24, spec.prs + spec.releases)
+    gems = min(spec.releases, n_)
+    order = sorted(range(n_), key=lambda i: (i * 0.618034) % 1)
+    gem_at = set(order[:gems])
+    return ["gem" if i in gem_at else "coin" for i in range(n_)]
+
+
+def _draw_nest(out, spec: RavenSpec) -> None:
+    """A woven nest on the branch, heaped with shiny things."""
+    cx = NEST_X
+    rim = int(_branch_top(cx)) - 4
+
+    def put(x, y, col):
+        if 0 <= x < LOGICAL_W and 0 <= y < LOGICAL_H:
+            out[x, y] = col + (255,)
+
+    straw = (150, 116, 78)
+    for x in range(int(cx) - 10, int(cx) + 11):
+        dx = x + 0.5 - cx
+        yb = int(_branch_top(x)) + 1
+        for y in range(rim, yb + 1):
+            f = (y - rim) / max(1, yb - rim)
+            if abs(dx) > 9.8 - 3.8 * f * f:
+                continue
+            col = BARK_HI if (x + 2 * y) % 4 < 2 else BARK
+            if (x - 2 * y) % 5 == 0 or f > 0.75:
+                col = BARK_DK
+            if y == rim:
+                col = SNOW if _snowy(spec) else straw
+            put(x, y, col)
+    for x, y in ((cx - 11, rim + 1), (cx - 10, rim), (cx + 10, rim - 1), (cx + 11, rim - 1),
+                 (cx + 9, rim + 3), (cx - 9, rim + 3)):
+        put(int(x), y, straw)                                     # stray twigs
+
+    va, vb = _vivid(spec.sheen_a), _vivid(spec.sheen_b)
+    for i, (kind, (sx, r)) in enumerate(zip(_nest_items(spec), _nest_slots())):
+        x, y = int(cx + sx), rim - 1 - r
+        if kind == "coin":
+            put(x, y, GOLD_HI)
+            put(x + 1, y, GOLD)
+        else:
+            c = va if i % 2 else vb
+            put(x, y, _mix(c, (255, 255, 255), 0.55))
+            put(x + 1, y, c)
+            put(x, y - 1, c)                                      # gems stand a little proud
+
+
+def _nest_glints(out, spec: RavenSpec, k: int) -> None:
+    """A trinket catches the light now and then."""
+    items = _nest_items(spec)
+    if not items:
+        return
+    rim = int(_branch_top(NEST_X)) - 4
+    slots = _nest_slots()
+    n = spec.frames
+    for i in range(len(items)):
+        ph = (3 * (k % n) / n + i * 0.381966) % 1.0
+        if ph < 0.05:
+            sx, r = slots[i]
+            x, y = int(NEST_X + sx), rim - 1 - r
+            for dx, dy in ((0, 0), (0, -1), (0, -2), (-1, -1), (1, -1)) if ph < 0.025 else ((0, 0),):
+                if 0 <= x + dx < LOGICAL_W and 0 <= y + dy < LOGICAL_H:
+                    out[x + dx, y + dy] = (255, 255, 240, 255)
+
+
+# night clouds lit from above by the moon: rim, top light, body, underside
+CLOUDS = {
+    "light": ((168, 176, 214), (112, 120, 160), (80, 88, 126), (56, 62, 94)),
+    "grey": ((132, 138, 172), (90, 96, 130), (66, 72, 104), (46, 50, 78)),
+    "dark": ((122, 126, 158), (84, 88, 118), (62, 66, 92), (42, 44, 66)),
+    "flash": ((228, 230, 255), (176, 182, 220), (134, 140, 182), (98, 102, 146)),
+}
+
+def _flash(spec: RavenSpec, k: int) -> bool:
+    if spec.weather != "storm":
+        return False
+    n, kk = spec.frames, k % spec.frames
+    f1, f2 = int(n * 0.31), int(n * 0.77)
+    return kk in (f1, f1 + 1, f1 + 4, f2, f2 + 1)
+
+
+MOON_AT = (LOGICAL_W - 17, 12)
+MOON_R = 6.6
+
+
+def _draw_sky(out, spec: RavenSpec, k: int) -> None:
+    """Today's clouds drifting by, and the moon in tonight's phase behind them. Drawn after
+    the outline and only on empty sky, so both sit softly behind the tree and the bird."""
+    n = spec.frames
+
+    def put(x, y, col):
+        if 0 <= x < LOGICAL_W and 0 <= y < LOGICAL_H and out[x, y][3] == 0:
+            out[x, y] = col + (255,)
+
+    count, pal = {"clouds": (2, "light"), "overcast": (4, "grey"), "rain": (4, "grey"),
+                  "snow": (3, "light"), "storm": (4, "dark")}.get(spec.weather, (0, None))
+    if spec.weather == "rain" and spec.intensity >= 0.75:
+        pal = "dark"
+    if count:
+        rim, light, body, under = CLOUDS["flash" if _flash(spec, k) else pal]
+        rng = random.Random(7)
+        wrap = LOGICAL_W + 60
+        cycles = 2 if _windy(spec) > 0.5 else 1
+        for i in range(count):
+            w = rng.randint(30, 46)
+            x0 = (i * wrap / count + rng.randint(0, 16) + cycles * wrap * (k % n) / n) % wrap - 50
+            base = rng.randint(9, 17) if i % 2 == 0 else rng.randint(5, 10)
+            # a flat-bottomed heap of puffs, the biggest near the middle
+            puffs = [(w * 0.5, base - 1, w * 0.5, 2.6)]                       # the flat base
+            for f, r in ((0.3, rng.uniform(3.5, 4.5)), (0.52, rng.uniform(5.0, 6.5)),
+                         (0.72, rng.uniform(3.8, 5.0)), (0.14, 2.8), (0.88, 2.8)):
+                puffs.append((w * f + rng.uniform(-2, 2), base - 1 - r * 0.45, r * 1.15, r))
+            cells = set()
+            for y in range(base - 12, base + 2):
+                for xx in range(-2, w + 3):
+                    if any(((xx - px) / rx) ** 2 + ((y - py) / ry) ** 2 <= 1 for px, py, rx, ry in puffs):
+                        cells.add((xx, y))
+            for (xx, y) in cells:
+                x = int(x0 + xx)
+                if (xx, y - 1) not in cells:
+                    col = rim                                   # moonlit top edge
+                elif (xx, y + 1) not in cells:
+                    col = under                                 # dark flat underside
+                elif (xx, y - 2) not in cells or ((xx, y - 3) not in cells and (xx + y) % 2):
+                    col = light                                 # soft light falling off
+                elif (xx, y + 2) not in cells and (xx + y) % 2:
+                    col = under
+                else:
+                    col = body
+                put(x, y, col)
+
+    if spec.date is None:
+        return
+    gloomy = spec.weather in ("overcast", "rain", "storm", "snow", "fog")
+    mx, my, rr = MOON_AT[0], MOON_AT[1], MOON_R
+    p = _moon_phase(spec.date)
+    kk = math.cos(2 * math.pi * p)
+    lit_frac = (1 - kk) / 2
+    hi, base_c, shade, mare = (246, 244, 226), (226, 222, 198), (186, 182, 166), (196, 192, 172)
+    dark_c = (30, 34, 54)
+    if gloomy:
+        hi, base_c, shade, mare = (_mix(c, (96, 100, 124), 0.45) for c in (hi, base_c, shade, mare))
+    maria = ((-0.32, -0.2, 0.3), (0.22, 0.05, 0.24), (-0.05, 0.42, 0.2), (0.38, -0.42, 0.14))
+    for y in range(int(my - rr) - 4, int(my + rr) + 5):
+        for x in range(int(mx - rr) - 4, int(mx + rr) + 5):
+            dx, dy = (x + 0.5 - mx) / rr, (y + 0.5 - my) / rr
+            d2 = dx * dx + dy * dy
+            if d2 > 1:                                          # glow, brighter the fuller it is
+                dist = (math.sqrt(d2) - 1) * rr
+                if dist < 0.9:
+                    put(x, y, (64, 70, 108))                    # soft edge: glow on dark, line on light
+                elif dist < 2.0 and lit_frac > 0.4 and not gloomy and (x + y) % 2 == 0:
+                    put(x, y, (40, 46, 76))
+                continue
+            xn = dx / max(1e-3, math.sqrt(1 - dy * dy))
+            lit = xn > kk if p < 0.5 else xn < -kk
+            if not lit:
+                put(x, y, dark_c)                               # earthshine: barely there
+                continue
+            edge = abs(xn - (kk if p < 0.5 else -kk))           # distance from the terminator
+            col = base_c
+            if any((dx - ax) ** 2 + (dy - ay) ** 2 < ar * ar for ax, ay, ar in maria):
+                col = mare
+            if edge < 0.35 and lit_frac < 0.97:
+                col = shade if edge < 0.18 or (x + y) % 2 else col
+            elif d2 > 0.72 and (dx * (1 if p < 0.5 else -1)) > -0.2:
+                col = hi                                        # bright limb on the lit side
+            put(x, y, col)
+
+
+def _draw_weather(out, spec: RavenSpec, k: int) -> None:
+    """Rain, snow, mist and lightning. Drawn after the outline: drops behind the scene
+    go only on empty sky, a third of them in front of everything."""
+    n, kk = spec.frames, k % spec.frames
+    wx = spec.weather
+    windy = _windy(spec)
+    hh = LOGICAL_H + 6
+    wrap_x = LOGICAL_W + 24
+
+    def put(x, y, col, front):
+        x, y = int(x), int(y)
+        if 0 <= x < LOGICAL_W and 0 <= y < LOGICAL_H and (front or out[x, y][3] == 0):
+            out[x, y] = col + (255,)
+
+    rng = random.Random(11)
+    if wx in ("rain", "storm"):
+        inten = 1.0 if wx == "storm" else spec.intensity
+        slant = 0.2 + 0.7 * windy
+        for i in range(int(25 + 75 * inten)):
+            x0, y0 = rng.uniform(0, wrap_x), rng.uniform(0, hh)
+            c = rng.choice((6, 7, 8))
+            y = (y0 + c * hh * kk / n) % hh - 3
+            x = (x0 - slant * y) % wrap_x - 12
+            front = i % 3 == 0
+            col = (150, 180, 236) if front else (104, 126, 178)
+            for j in range(2 + (i % 2)):
+                put(x + slant * j, y - j, col, front)
+    if wx == "snow":
+        drift = round(2 * windy)
+        for i in range(int(25 + 55 * spec.intensity)):
+            x0, y0 = rng.uniform(0, wrap_x), rng.uniform(0, hh)
+            c = rng.choice((1, 2))
+            ph = rng.uniform(0, 2 * math.pi)
+            y = (y0 + c * hh * kk / n) % hh - 3
+            x = (x0 + 1.6 * math.sin(2 * math.pi * 3 * kk / n + ph) + drift * wrap_x * kk / n) % wrap_x - 12
+            front = i % 3 == 0
+            put(x, y, SNOW, front)
+            put(x, y + 1, (96, 104, 136), front)                 # a shadow, so it reads on white too
+            if i % 5 == 0:
+                put(x + 1, y, SNOW, front)
+    if wx == "fog":                                      # long wisps of mist drifting both ways
+        for band, (yc, way) in enumerate(((14, 1), (30, -1), (47, 1), (62, -1))):
+            for i in range(9):
+                ln = rng.randint(8, 22)
+                x0 = rng.uniform(0, wrap_x)
+                y = yc + rng.randint(-3, 3)
+                x = (x0 + way * wrap_x * kk / n) % wrap_x - 12
+                for j in range(ln):
+                    edge = min(j, ln - 1 - j)
+                    if edge < 3 and (j + y) % 2:
+                        continue                         # dithered, fading ends
+                    col = (150, 158, 182) if edge > 1 else (120, 128, 154)
+                    put(x + j, y, col, band % 2 == 1 and i % 4 == 0)
+    if _flash(spec, k):
+        f = kk if kk < int(n * 0.5) else kk + 100
+        r = random.Random(f // 4)
+        x, y = r.randint(120, 170), 10
+        while y < LOGICAL_H - 8:
+            ny = y + r.randint(3, 6)
+            nx = x + r.randint(-3, 3)
+            steps = max(abs(nx - x), ny - y)
+            for j in range(steps + 1):
+                px_, py_ = x + (nx - x) * j / steps, y + (ny - y) * j / steps
+                put(px_ - 1, py_, (180, 164, 255), True)
+                put(px_ + 1, py_, (180, 164, 255), True)
+                put(px_, py_, (255, 255, 236), True)
+            x, y = nx, ny
+
+
+def _draw_drifters(out, spec: RavenSpec, k: int) -> None:
+    """Autumn leaves and spring petals drifting down from the branch tips."""
+    season = _season(spec)
+    if season not in ("autumn", "spring"):
+        return
+    n, kk = spec.frames, k % spec.frames
+    cols = ((236, 140, 52), (196, 84, 40), (246, 190, 80)) if season == "autumn" else \
+           ((248, 186, 212), (255, 236, 244))
+    hh = LOGICAL_H + 6
+    windy = _windy(spec)
+    for i in range(4 if season == "autumn" else 6):
+        x0 = LOGICAL_W / 2 + 10 + 14 * i
+        y0 = (i * hh / 4.0) % hh
+        y = (y0 + hh * kk / n) % hh - 3
+        x = x0 + 3 * math.sin(2 * math.pi * 2 * kk / n + i * 1.7) - (y / hh) * 20 * (0.5 + windy)
+        xi, yi = int(x), int(y)
+        c = cols[i % len(cols)]
+        for dx, dy in ((0, 0), (1, 0)) if season == "autumn" else ((0, 0),):
+            if 0 <= xi + dx < LOGICAL_W and 0 <= yi + dy < LOGICAL_H:
+                out[xi + dx, yi + dy] = c + (255,)
+
+
+def _draw_mood(out, spec: RavenSpec, k: int, st: dict) -> None:
+    """Zzz over a sleeping raven, sound rings from a cawing one."""
+    n, kk = spec.frames, k % spec.frames
+    ink, shade = (222, 214, 255), (64, 66, 100)
+
+    def put(x, y, col):
+        x, y = int(x), int(y)
+        if 0 <= x < LOGICAL_W and 0 <= y < LOGICAL_H:
+            out[x, y] = col + (255,)
+
+    if st.get("sleep", 0) > 0.6 and "head_at" in st:
+        hx, hy = st["head_at"]
+        for j in range(3):
+            p = (kk / 30.0 + j / 3.0) % 1.0
+            if p > 0.85:
+                continue
+            ox, oy = hx + 3 + 7 * p + 1.5 * math.sin(p * 6), hy - 5 - 12 * p
+            big = p > 0.4
+            glyph = ("####", "..#.", ".#..", "####") if big else ("###", ".#.", "###")
+            for gy, row in enumerate(glyph):
+                for gx, ch in enumerate(row):
+                    if ch == "#":
+                        put(ox + gx + 1, oy + gy + 1, shade)
+            for gy, row in enumerate(glyph):
+                for gx, ch in enumerate(row):
+                    if ch == "#":
+                        put(ox + gx, oy + gy, ink)
+    caw = st.get("caw", 0)
+    if caw > 0.3 and "tip" in st:
+        tx, ty = st["tip"]
+        for i in range(2):
+            r = 2.5 + 3.0 * i + 2.5 * caw
+            col = ink if i == 0 else _mix(ink, shade, 0.4)
+            for a in range(-45, 50, 8):
+                ang = math.radians(a - 20)
+                put(tx + 1 + r * math.cos(ang), ty + r * math.sin(ang), col)
 
 
 def _norm(v):
@@ -369,20 +783,22 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
         return (C[0] + (d[0] * a + m[0] * b) * s, C[1] + (d[1] * a + m[1] * b) * s)
 
     # ---- body: a teardrop, deep at the chest and tapering into the tail ----
+    puff = 1 + 0.1 * st.get("sleep", 0.0)            # fluffed up while asleep
     body = []
     for i in range(32):
         ang = 2 * math.pi * i / 32
         ex, ey = math.cos(ang), math.sin(ang)
         a = 0.2 + (7.4 if ex > 0 else 8.8) * ex
-        h = 4.2 if ey < 0 else 4.9
+        h = (4.2 if ey < 0 else 4.9) * puff
         if ex < 0:
             h *= 1 - 0.6 * ex * ex
         body.append(W(a, h * ey + (0.5 * ex * ex if ex < 0 else 0.0)))
 
     # ---- head: held level whatever the body does; flat crown ----
-    hx = C[0] + d[0] * 8.0 * s + 1.8 * s * yaw
-    hy = C[1] + d[1] * 8.0 * s - 1.6 * s - 0.5 * s * abs(yaw)
-    tilt = yaw * 0.35 + 0.12
+    sl, caw = st.get("sleep", 0.0), st.get("caw", 0.0)
+    hx = C[0] + d[0] * 8.0 * s + 1.8 * s * yaw - 1.9 * s * sl
+    hy = C[1] + d[1] * 8.0 * s - 1.6 * s - 0.5 * s * abs(yaw) + 2.0 * s * sl
+    tilt = yaw * 0.35 + 0.12 + 0.4 * sl - 0.4 * caw
     ct, stl = math.cos(tilt), math.sin(tilt)
 
     def H(px, py):                                   # head-local -> canvas
@@ -395,9 +811,27 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
     head = [H(3.4 * math.cos(2 * math.pi * i / 28),
               max(-2.55, 2.95 * math.sin(2 * math.pi * i / 28))) for i in range(28)]
     bk = 0.78 + 0.044 * spec.stage                   # young ravens have shorter beaks
-    beak = [H(1.8 + (px - 1.8) * bk, py) for px, py in
-            [(1.8, -2.15), (4.0, -2.05), (6.1, -1.45), (7.8, -0.3), (8.8, 1.05), (8.2, 1.35),
-             (7.5, 0.75), (6.0, 0.85), (4.2, 1.3), (2.2, 2.0)]]
+    def BK(pts):
+        return [H(1.8 + (px - 1.8) * bk, py) for px, py in pts]
+
+    jaw = mouth = None
+    if caw > 0.05:                                   # beak open: upper bill, lower jaw, mouth
+        beak = BK([(1.8, -2.15), (4.0, -2.05), (6.1, -1.45), (7.8, -0.3), (8.8, 1.05),
+                   (8.2, 1.35), (7.5, 0.75), (4.2, 0.6), (2.2, 0.5)])
+        ang = 0.6 * caw
+        ca, sa = math.cos(ang), math.sin(ang)
+
+        def rot(px, py, h0=(2.0, 0.7)):
+            dx_, dy_ = px - h0[0], py - h0[1]
+            return (h0[0] + dx_ * ca - dy_ * sa, h0[1] + dx_ * sa + dy_ * ca)
+        lower = [(2.2, 0.5), (7.2, 0.8), (6.0, 1.0), (4.2, 1.3), (2.2, 2.0)]
+        jaw = BK([rot(*p_) for p_ in lower])
+        mouth = BK([(2.0, 0.6), (7.4, 0.78), rot(7.2, 0.8), rot(4.2, 0.9)])
+    else:
+        beak = BK([(1.8, -2.15), (4.0, -2.05), (6.1, -1.45), (7.8, -0.3), (8.8, 1.05), (8.2, 1.35),
+                   (7.5, 0.75), (6.0, 0.85), (4.2, 1.3), (2.2, 2.0)])
+    st["head_at"] = (hx, hy)
+    st["tip"] = H(1.8 + 7.2 * bk, 0.2)
     neck = [W(3.5, -3.6), H(-1.0, -2.4), H(1.2, 1.0), H(-1.5, 2.6), W(5.5, 3.4), W(2.5, 2.0)]
     hackles = [H(px, py) for px, py in
                [(-2.0, 1.8), (2.8, 1.6), (2.3, 3.0), (1.6, 2.5), (1.0, 3.9), (0.3, 2.8),
@@ -495,8 +929,10 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
     parts += [("tail", mk(tail)), ("body", mk(body)), ("neck", mk(neck))]
     for j in range(4, -1, -1):
         parts.append((f"f{j}", mk(fing_near[j][0])))
-    parts += [("wing", mk(arm_near)), ("hackles", mk(hackles)), ("head", mk(head)),
-              ("beak", mk(beak))]
+    parts += [("wing", mk(arm_near)), ("hackles", mk(hackles)), ("head", mk(head))]
+    if jaw:
+        parts += [("mouth", mk(mouth)), ("jaw", mk(jaw))]
+    parts.append(("beak", mk(beak)))
     owner = {}
     for name, px in parts:
         for y in range(LOGICAL_H):
@@ -523,6 +959,10 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
     under = alpha < -0.15 and fold < 0.5                # we see the underside on the downstroke
     S_, w_, n_, ell_, chord_ = geo_near
     eye = (1.35, -0.75)
+    glint = _mix(va, (255, 255, 255), 0.5)
+    pulse = spec.yesterday >= 8 and (k // 3) % 4 < 2      # big day: the eyes glow and pulse
+    if pulse:
+        glint = _mix(va, (255, 255, 255), 0.15)
 
     def sheen_at(x, y):
         a = ((x + 0.5 - C[0]) * d[0] + (y + 0.5 - C[1]) * d[1]) / s
@@ -535,6 +975,10 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
         top = max(0.0, min(1.0, (C[1] + 4.6 * s - y) / (9.2 * s)))
         if name == "legs":
             col = BEAK
+        elif name == "jaw":
+            col = _scale(BEAK, 0.85) if owner.get((x, y + 1)) == "jaw" else DEEP
+        elif name == "mouth":
+            col = (110, 36, 52)
         elif name == "beak":
             lx, ly = H_inv(x + 0.5, y + 0.5)
             gape = 0.38 + 0.05 * lx
@@ -555,9 +999,11 @@ def _draw_bird(spec: RavenSpec, k: int, st: dict) -> Image.Image:
                     col = DEEP
             elif abs(ex) < 0.75 and abs(ey) < 0.75:
                 col = DEEP
+            elif pulse and abs(ex) < 1.2 and abs(ey) < 1.15:
+                col = _mix(DEEP, va, 0.55)                         # glow around the eye
             gx, gy = H(eye[0] + 0.3, eye[1] - 0.3)
             if not blink and x == int(gx) and y == int(gy):
-                col = EYE
+                col = glint
         elif name == "hackles":
             col = BASE if (x + y) % 3 else DEEP
         elif name in ("body", "neck"):
@@ -618,6 +1064,19 @@ def _bird_layer(spec: RavenSpec, k: int, st: dict) -> Image.Image:
     bird = _draw_bird(spec, k, st)
     if abs(st["face"] - 1.0) > 1e-6:
         bird = _turn(bird, st["x"], st["face"])
+    if st.get("roll"):          # the loop: spin nose-up about the bird's middle, held mid-height,
+        e = st["loop"]          # a little smaller at the top as if it climbs away
+        box = bird.getbbox()
+        if box:
+            th = st["roll"] * (1 if st["face"] >= 0 else -1)
+            sc = 1 - 0.14 * e
+            ix, iy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            ox, oy = ix, _lerp(iy, LOGICAL_H / 2, e)
+            a, b = math.cos(th) / sc, -math.sin(th) / sc
+            c_, d_ = math.sin(th) / sc, math.cos(th) / sc
+            bird = bird.transform(bird.size, Image.AFFINE,
+                                  (a, b, ix - a * ox - b * oy, c_, d_, iy - c_ * ox - d_ * oy),
+                                  Image.NEAREST)
     return bird
 
 
@@ -650,14 +1109,16 @@ def _draw_feathers(out, spec: RavenSpec, k: int) -> None:
 def render_frame(spec: RavenSpec, k: int) -> Image.Image:
     st = _state(spec, k)
     img = Image.new("RGBA", (LOGICAL_W, LOGICAL_H), (0, 0, 0, 0))
-    _draw_branch(img.load(), k % spec.frames, spec.frames)
+    out = img.load()
+    _draw_branch(out, k % spec.frames, spec.frames, spec)
+    _draw_nest(out, spec)
     img.alpha_composite(_bird_layer(spec, k, st))
     _draw_feathers(img.load(), spec, k)
-    return _finish(img, spec, k)
+    return _finish(img, spec, k, st)
 
 
-def _finish(img, spec, k):
-    """Outline, sparkles and upscale: shared by flying and perched frames."""
+def _finish(img, spec, k, st=None):
+    """Outline, then the unoutlined overlays (weather, moods, glints, sparkles), then upscale."""
     out = img.load()
     n = spec.frames
     # outline: opaque pixels neighbouring transparent ones get a thin rim
@@ -670,8 +1131,16 @@ def _finish(img, spec, k):
                     if 0 <= nx < LOGICAL_W and 0 <= ny < LOGICAL_H and out[nx, ny][3]:
                         rim.append((x, y))
                         break
+    line = (226, 228, 255) if _flash(spec, k) else OUTLINE
     for x, y in rim:
-        out[x, y] = OUTLINE + (255,)
+        out[x, y] = line + (255,)
+
+    _draw_sky(out, spec, k)
+    _draw_weather(out, spec, k)
+    _draw_drifters(out, spec, k)
+    _nest_glints(out, spec, k)
+    if st:
+        _draw_mood(out, spec, k, st)
 
     # sparkles: tiny twinkling "shiny things" for starred repos
     for i in range(min(spec.sparkles, 8)):

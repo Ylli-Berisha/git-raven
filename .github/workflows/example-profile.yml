@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Ylli-Berisha/git-raven@main
+        # with:
+        #   weather: auto   # today's forecast for your profile's location (or a city, or "lat,lon")
       - name: Commit the new raven
         run: |
           # GitHub's image caches key on the file's path and ignore ?v=..., so the GIF

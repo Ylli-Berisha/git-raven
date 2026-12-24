@@ -12,6 +12,10 @@ from collections import Counter
 QUERY = """
 query($login: String!) {
   user(login: $login) {
+    location
+    pullRequests(states: MERGED, first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { mergedAt }
+    }
     contributionsCollection {
       contributionCalendar {
         totalContributions
@@ -22,6 +26,9 @@ query($login: String!) {
                  orderBy: {field: PUSHED_AT, direction: DESC}) {
       nodes {
         stargazerCount
+        releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+          nodes { createdAt }
+        }
         languages(first: 5, orderBy: {field: SIZE, direction: DESC}) {
           edges { size node { name color } }
         }
@@ -87,6 +94,14 @@ def summarize(user: dict, today: dt.date | None = None) -> dict:
         for e in repo["languages"]["edges"]:
             langs[e["node"]["name"]] += e["size"]
             colors[e["node"]["name"]] = e["node"]["color"]
+    # shiny things for the nest: merged PRs and releases from the past year
+    since = (today - dt.timedelta(days=365)).isoformat()
+    prs = sum(1 for p in (user.get("pullRequests") or {}).get("nodes", [])
+              if (p.get("mergedAt") or "") >= since)
+    releases = sum(1 for repo in user["repositories"]["nodes"]
+                   for r in (repo.get("releases") or {}).get("nodes", [])
+                   if (r.get("createdAt") or "") >= since)
+
     top = [n for n, _ in langs.most_common(2)]
     palette = [_hex(colors.get(n), n) for n in top]
     while len(palette) < 2:
@@ -99,4 +114,7 @@ def summarize(user: dict, today: dt.date | None = None) -> dict:
         "stars": stars,
         "languages": top,
         "sheen": palette,
+        "prs": prs,
+        "releases": releases,
+        "location": user.get("location") or "",
     }

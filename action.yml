@@ -14,6 +14,11 @@ inputs:
   token:
     description: Token used to read public activity
     default: ${{ github.token }}
+  weather:
+    description: >-
+      Draw today's forecast (from Open-Meteo) for a place: a city name, "lat,lon", or "auto"
+      for the location on your GitHub profile. Leave empty for no weather.
+    default: ""
 runs:
   using: composite
   steps:
@@ -24,6 +29,7 @@ runs:
       run: |
         pip install --quiet pillow
         mkdir -p "$(dirname "${{ inputs.output }}")"
-        PYTHONPATH="${{ github.action_path }}" python -m git_raven "${{ inputs.username }}" -o "${{ inputs.output }}"
+        PYTHONPATH="${{ github.action_path }}" python -m git_raven "${{ inputs.username }}" -o "${{ inputs.output }}" --weather "$RAVEN_WEATHER"
       env:
         GITHUB_TOKEN: ${{ inputs.token }}
+        RAVEN_WEATHER: ${{ inputs.weather }}
